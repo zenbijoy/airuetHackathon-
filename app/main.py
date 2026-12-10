@@ -376,6 +376,15 @@ def _money_pipeline(state, ev):
     for name in fact_names:
         v = getf(name)
         facts[name] = None if v is _MISSING else v
+    # txn.* built-ins are reported as a family when the ruleset reads any of
+    # them (TC-91..93: txn.hour is expected in facts alongside
+    # txn.amount_pct_of_monthly_avg). When no txn.* fact is read, nothing
+    # extra is added, so Night 0's exact facts/explanation stay unchanged.
+    if any(n.startswith("txn.") for n in fact_names):
+        for name in ("txn.hour", "txn.geo_is_home", "txn.amount_pct_of_monthly_avg"):
+            if name not in facts:
+                v = getf(name)
+                facts[name] = None if v is _MISSING else v
     matched = []
     decision = None
     for r in ruleset["rules"]:

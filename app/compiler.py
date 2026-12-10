@@ -38,7 +38,11 @@ def _window(s):
 
 def identify_fact(leaf):
     """Return keyword for a leaf fragment (lowercased, quoted tokens replaced)."""
-    s = leaf
+    s = leaf.replace("'s", "")
+    # --- built-in percentage first: "amount as a percentage of the average
+    # monthly outgoing" must not fall into the "outgoing" feature branch ---
+    if "percentage" in s or "percent" in s:
+        return "txn.amount_pct_of_monthly_avg"
     # --- minutes-since features first (a "minutes since" leaf is not a count) ---
     if "minutes since" in s:
         if "failed" in s or "fail" in s:
@@ -95,7 +99,7 @@ def identify_fact(leaf):
     if "first paid" in s and "days" in s:
         return "counterparty.first_seen_days"
     if "latest" in s and "memo" in s:
-        if "mfs" in s or "cash-out" in s:
+        if "outgoing" in s or "mfs" in s or "cash-out" in s:
             return "f.last_out_memo"
         return "f.last_memo"
     if "memo" in s:
@@ -433,7 +437,12 @@ def parse_leaf(s, tokens):
     if m:
         fact = identify_fact(low)
         return {"fact": fact, "op": "lt", "value": int(m.group(1))}
-    # "is X" eq
+    # "is X" eq -- NB: "equals" is checked before this, so "whether the payee
+    # is new equals the number 1" parses as eq 1, not as the bare "is new" leaf
+    m = re.search(r"\bequals\s+(.+)$", low)
+    if m:
+        fact = identify_fact(low)
+        return {"fact": fact, "op": "eq", "value": _resolve_value(m.group(1), s, m, tokens, fact)}
     m = re.search(r"\bis\s+(.+)$", low)
     if m:
         fact = identify_fact(low)
@@ -442,10 +451,6 @@ def parse_leaf(s, tokens):
         if fact in ("counterparty.is_new", "counterparty.confirmed_fraud", "txn.geo_is_home", "event.success") and not isinstance(val, bool):
             return {"fact": fact, "op": "eq", "value": True}
         return {"fact": fact, "op": "eq", "value": val}
-    m = re.search(r"\bequals\s+(.+)$", low)
-    if m:
-        fact = identify_fact(low)
-        return {"fact": fact, "op": "eq", "value": _resolve_value(m.group(1), s, m, tokens, fact)}
     # bare boolean / type phrases
     if "is new" in low:
         return {"fact": "counterparty.is_new", "op": "eq", "value": True}
@@ -476,9 +481,12 @@ def _resolve_value(val_text, orig_s, match, tokens, fact):
 
 def parse_condition(s, tokens):
     s = s.strip().rstrip(".").strip()
-    s = re.sub(r"^(if|when)\s+", "", s)
-    s = re.sub(r"^once that matches,?\s+", "", s)
-    s = re.sub(r"^on top of (both of )?those\s+", "", s)
+    # case-insensitive: rule text starts with capital "If"/"When" (TC-85:
+    # without re.I the "if" was never stripped, so "it is not the case that"
+    # never matched and the negation was silently dropped)
+    s = re.sub(r"^(if|when)\s+", "", s, flags=re.I)
+    s = re.sub(r"^once that matches,?\s+", "", s, flags=re.I)
+    s = re.sub(r"^on top of (both of )?those\s+", "", s, flags=re.I)
     low = s.lower()
     if "all of an empty list" in low:
         return {"all": []}
@@ -519,10 +527,12 @@ def parse_condition(s, tokens):
             return {"all": [parse_condition(p, tokens) for p in parts]}
         except CompileError:
             pass
-    # top-level " or " split -> any (excluding 'or more/less')
-    parts = _split_top(s, r"\s+or\s+(?!more\b|less\b)")
-    if len(parts) > 1:
-        return {"any": [parse_condition(p, tokens) for p in parts]}
+    # top-level " or " split -> any (excluding 'or more/less'); never split
+    # "is missing or null", which is a single leaf (TC-83/86/88)
+    if "is missing or null" not in low:
+        parts = _split_top(s, r"\s+or\s+(?!more\b|less\b)")
+        if len(parts) > 1:
+            return {"any": [parse_condition(p, tokens) for p in parts]}
     return parse_leaf(s, tokens)
 
 def compile_rule(rule):
