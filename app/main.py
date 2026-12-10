@@ -117,6 +117,8 @@ def validate_event(ev, session):
             for k in ("account_id","customer_id","balance"):
                 if k not in a or a[k] is None:
                     return "MISSING_FIELD"
+            if not isinstance(a["account_id"], str) or not isinstance(a["customer_id"], str):
+                return "INVALID_FIELD"
             if not _is_int(a["balance"]) or a["balance"] < 0:
                 return "INVALID_FIELD"
         r = cfg["rules"]
@@ -475,12 +477,15 @@ async def decide(request: Request):
                 return err(400, "UNKNOWN_SESSION")
             state = new_session()
             sessions[sid] = state
+    # A session whose SESSION_START was rejected with 400 has had no
+    # SESSION_START (PS 8.4: an invalid event is not stored, takes no turn):
+    # any non-start event for it is UNKNOWN_SESSION, and a later valid
+    # SESSION_START with seq 1 must still work. (A 422 start is different:
+    # its config IS stored, so this branch does not trigger for it.)
+    if not is_start and state.get("config") is None:
+        return err(400, "UNKNOWN_SESSION")
     # validation (needs session for UNKNOWN_ACCOUNT; for start, session is fresh)
-    v = validate_event(ev, state if state.get("config") is not None or is_start else state)
-    # UNKNOWN_SESSION already handled; for non-start with no config yet, validate_event uses accounts={} -> UNKNOWN_ACCOUNT risk:
-    # guard: if session exists but config is None (start failed validation earlier?) treat accounts check as skip
-    if v == "UNKNOWN_ACCOUNT" and state.get("config") is None:
-        v = None
+    v = validate_event(ev, state)
     if v:
         return err(400, v)
     # ordering / duplicate / stale / buffer loop
@@ -524,6 +529,10 @@ async def decide(request: Request):
                     state["given_up"].add(s)
                 state["expected_seq"] = seq
                 state["gap_deadline"] = None
+                # a duplicate of this event may still sit in the buffer;
+                # drop it now that this seq has been processed, or it would
+                # leak and could confuse a later drain
+                state["buffer"].pop(seq, None)
                 status, body = process_event(state, ev)
                 while state["expected_seq"] in state["buffer"]:
                     bev, _h = state["buffer"].pop(state["expected_seq"])

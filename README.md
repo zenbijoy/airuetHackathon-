@@ -13,14 +13,22 @@ python3 -m venv .venv
 .venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1
 ```
 
-## Tests (verified 2026-12-10 ~20:40 Dhaka, before the 22:00 deadline)
+## Tests (verified 2026-12-10 ~21:18 Dhaka, before the 22:00 deadline)
 
 - Night 0 replay: **7/7 PASS** — `.venv/bin/python tests/test_night0_replay.py`
-- Full pytest suite: **59/59 PASS** — `.venv/bin/python -m pytest tests/ -q`
-  (33 unit + 19 extended + 7 extended-2; covers all `f.*` features, built-ins,
-  compiler wording variants, hold-capacity hour reset, INTERNAL transfers,
-  verdict edge cases, TC-75 combined duplicate/out-of-order/verdict, and
-  the 30-concurrent in-process load test)
+- Full pytest suite: **75/75 PASS** — `.venv/bin/python -m pytest tests/ -q`
+  (33 unit + 19 extended + 7 extended-2 + 16 extended-3; extended-3 covers
+  bare login-outcome leaves, event.type lists, "time since the last ..."
+  phrasing, undefined "number of logins" as a missing fact,
+  UNKNOWN_SESSION after a rejected SESSION_START, duplicate of a buffered
+  event, geo-null, config account-type validation, and robustness:
+  malformed JSON, huge amounts, empty memo, bad seq/timestamp/amount types)
+- Real-server stress test: **PASS** — `.venv/bin/python tests/stress_real.py`
+  (starts its own single-worker uvicorn on 127.0.0.1:8124, then over real
+  HTTP: Night 0 replay 7/7, 30 concurrent transfers 16 APPROVE /
+  14 DECLINE with final balance 0, and 3 concurrent mixed nights with
+  out-of-order pairs, duplicates and HOLD + FRAUD/LEGIT verdicts; max
+  per-request latency 0.05 s over 59 requests, limit 8 s)
 - Real-server load test: **PASS** — single-worker uvicorn on port 8123,
   30 concurrent transfers to one account: 16 APPROVE / 14 DECLINE, final
   balance 0 (no overdraft), total 0.06 s, max per-request 0.05 s.
@@ -59,5 +67,11 @@ See `DESIGN_PLAN.md`. Key decisions:
   aggregated. Implemented as first matched rule decides (per the design plan).
 - Duplicate payload comparison excludes `received_at` (delivery metadata;
   the spec says no rule or pipeline step uses it).
+- A FRAUD verdict on a transfer that was never processed (given up, lost)
+  does not mark its payee as confirmed fraud: the transfer is not in the
+  night's history, so there is no processed payee to confirm (PS 10.4 says
+  "whatever you decided about that transfer", which presupposes a decision).
+  A FRAUD verdict on a processed transfer marks the payee whatever the
+  decision was, including after a LEGIT verdict.
 - No persistence: a server restart loses state. That is not an official
   grader requirement.

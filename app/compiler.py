@@ -57,6 +57,24 @@ def identify_fact(leaf):
             return "f.mins_since_login"
         if "outgoing" in s:
             return "f.mins_since_out"
+    # "the time since the last ..." means the same minutes-since feature,
+    # said without the words "minutes since" (Rule Language 1.7: the wording
+    # is free). Must come before the count branches: "time since the last
+    # outgoing payment" is f.mins_since_out, not f.out_count_10m, and
+    # "time since the last login" is f.mins_since_login, not event.type.
+    if "since" in s and ("last" in s or "latest" in s):
+        if "failed" in s or "fail" in s:
+            return "f.mins_since_fail"
+        if "sim" in s:
+            return "f.mins_since_sim_swap"
+        if "device change" in s:
+            return "f.mins_since_device_change"
+        if "password reset" in s:
+            return "f.mins_since_reset"
+        if "log in" in s or "logged in" in s or "login" in s:
+            return "f.mins_since_login"
+        if "outgoing" in s:
+            return "f.mins_since_out"
     if "sum" in s and ("new payee" in s or "never paid" in s):
         return "f.out_new_sum_90m"
     if "payee is new" in s or "payee is a new" in s:
@@ -244,6 +262,22 @@ def identify_fact(leaf):
         return "event.amount"
     if "account" in s:
         return "event.account_id"
+    # "the event" / "the event type" on its own is event.type (e.g. in a
+    # list: "the event is one of these: ...").
+    if s.strip().rstrip(",") in ("the event", "event", "the event type", "event type"):
+        return "event.type"
+    # a verdict value on its own leaf: "the verdict is fraud"
+    if "verdict is" in s or "verdict equals" in s or "verdict was" in s:
+        return "event.verdict"
+    # There is no "number of logins" feature in the table (only failed
+    # logins, distinct devices, distinct customers). A plain count of
+    # logins is an undefined fact -> missing, never event.type.
+    # (NB: do NOT test `" or " not in s` here — the comparison tail itself
+    # says "or more" / "or less". Only a joined "logins or transfers"
+    # phrase is a different feature.)
+    if re.search(r"number of (the )?logins?\b", s) and "logins or" not in s \
+            and "login or" not in s and "different" not in s and "failed" not in s:
+        return "__unknown__"
     for w, t in EVENT_TYPE_WORDS.items():
         if w in s:
             return "event.type"
@@ -375,6 +409,13 @@ def parse_leaf(s, tokens):
         fact = identify_fact(low[:idx])
         rest = s[idx:]
         vals = [_resolve(v, tokens) for v in re.findall(r"«\d+»", rest)]
+        # Quoted list elements naming enum values ("transfer", "RTGS",
+        # "elderly") must be mapped to their codes, like a bare value is:
+        # "the event is one of these: "transfer", "card payment"" means
+        # event.type in ["TRANSFER", "CARD_TXN"], not in ["transfer", ...].
+        if fact in ("event.type", "event.rail", "event.customer.segment",
+                    "event.customer.age_band", "event.entry_mode", "event.verdict"):
+            vals = [parse_value(v, fact) if isinstance(v, str) else v for v in vals]
         if not vals:
             # bare list: after colon or after phrase
             tail = re.sub(r".*?:", "", rest) if ":" in rest else rest
@@ -481,6 +522,16 @@ def parse_leaf(s, tokens):
             return {"fact": fact, "op": "eq", "value": True}
         return {"fact": fact, "op": "eq", "value": val}
     # bare boolean / type phrases
+    # A bare login outcome is event.success: "the login succeeded/worked"
+    # means success == true, "the login failed / did not succeed" means
+    # success == false. Without this, "succeeded" raised 422 and "failed"
+    # miscompiled to event.type == LOGIN.
+    if "login failed" in low or "login did not succeed" in low \
+            or "login did not work" in low or "login was not successful" in low:
+        return {"fact": "event.success", "op": "eq", "value": False}
+    if "login succeeded" in low or "login worked" in low \
+            or "login was successful" in low or "login is successful" in low:
+        return {"fact": "event.success", "op": "eq", "value": True}
     if "is new" in low:
         return {"fact": "counterparty.is_new", "op": "eq", "value": True}
     if "is not new" in low:

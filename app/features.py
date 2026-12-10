@@ -201,7 +201,8 @@ def get_fact(name, event, history, session):
             return MISSING
         return t.hour
     if name == "txn.geo_is_home":
-        if event.get("type") not in OUT_TYPES or "geo" not in event:
+        if event.get("type") not in OUT_TYPES or "geo" not in event \
+                or event.get("geo") is None:
             return MISSING
         cust = event.get("customer") or {}
         if "home_geo" not in cust:

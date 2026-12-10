@@ -13,8 +13,10 @@ echo "== 1. System packages =="
 sudo apt-get update -y
 sudo apt-get install -y python3-venv python3-pip nginx certbot python3-certbot-nginx git curl
 
-echo "== 2. Clone / update repo =="
-if [ -d "$APP_DIR/.git" ]; then
+echo "== 2. Code (already on disk if deployed by GitHub Actions) =="
+if [ -d "$APP_DIR/app" ]; then
+  cd "$APP_DIR"
+elif [ -d "$APP_DIR/.git" ]; then
   cd "$APP_DIR" && git pull origin main
 else
   git clone https://github.com/zenbijoy/airuetHackathon-.git "$APP_DIR"
