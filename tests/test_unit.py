@@ -393,7 +393,11 @@ def test_tc21_builtins_tc91_93_94_95():
             # avg 0 customer: pct = 15000*100/max(1,0) = 1500000 -> rule with threshold 5000000 does not match; use direct fact check via a lower threshold rule instead
             st, b = await c.post(c.transfer(s, 2, "2026-12-10T23:59:00+06:00", amount=15000, cust=dict(CUST, avg_monthly_out=0)))
             assert b["facts"]["txn.amount_pct_of_monthly_avg"] == 1500000, b
-            assert b["facts"]["txn.hour"] == 23, b
+            # PS 8.2: facts carry only facts an enabled rule reads. This rule
+            # reads only txn.amount_pct_of_monthly_avg, so txn.hour must NOT
+            # be echoed (corrected 2026-12-10: the earlier assertion that
+            # hour was reported alongside pct contradicted the spec).
+            assert "txn.hour" not in b["facts"], b
             # first_seen_days: calendar days
             s2 = sid()
             r2 = rule("R-FS", "If the number of days since the customer first paid this payee is 9 or more, hold it for the analysts as mule activity, and keep checking the rest.")

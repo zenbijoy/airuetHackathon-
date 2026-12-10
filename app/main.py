@@ -49,10 +49,15 @@ def _is_int(v):
     return isinstance(v, int) and not isinstance(v, bool)
 
 def _valid_ts(v):
+    # PS 7.2: timestamps are always YYYY-MM-DDTHH:MM:SS+06:00 (whole seconds,
+    # Bangladesh time). A naive timestamp or a different offset is
+    # INVALID_FIELD (TC-05), not "use the server time".
     if not isinstance(v, str):
         return False
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+06:00", v):
+        return False
     try:
-        datetime.fromisoformat(v.replace("Z", "+00:00"))
+        datetime.fromisoformat(v)
         return True
     except Exception:
         return False
@@ -376,15 +381,9 @@ def _money_pipeline(state, ev):
     for name in fact_names:
         v = getf(name)
         facts[name] = None if v is _MISSING else v
-    # txn.* built-ins are reported as a family when the ruleset reads any of
-    # them (TC-91..93: txn.hour is expected in facts alongside
-    # txn.amount_pct_of_monthly_avg). When no txn.* fact is read, nothing
-    # extra is added, so Night 0's exact facts/explanation stay unchanged.
-    if any(n.startswith("txn.") for n in fact_names):
-        for name in ("txn.hour", "txn.geo_is_home", "txn.amount_pct_of_monthly_avg"):
-            if name not in facts:
-                v = getf(name)
-                facts[name] = None if v is _MISSING else v
+    # PS 8.2: facts carry only the facts an enabled rule reads. Reporting
+    # un-read txn.* facts as a "family" would violate "Do not echo ...
+    # features no rule reads", so no extra facts are added here.
     matched = []
     decision = None
     for r in ruleset["rules"]:

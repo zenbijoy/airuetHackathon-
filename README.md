@@ -13,12 +13,26 @@ python3 -m venv .venv
 .venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1
 ```
 
-## Tests
+## Tests (verified 2026-12-10 ~20:40 Dhaka, before the 22:00 deadline)
 
-```bash
-.venv/bin/python tests/test_night0_replay.py   # Night 0 replay, 7/7 expected
-.venv/bin/python -m pytest tests/test_unit.py -v
-```
+- Night 0 replay: **7/7 PASS** — `.venv/bin/python tests/test_night0_replay.py`
+- Full pytest suite: **59/59 PASS** — `.venv/bin/python -m pytest tests/ -q`
+  (33 unit + 19 extended + 7 extended-2; covers all `f.*` features, built-ins,
+  compiler wording variants, hold-capacity hour reset, INTERNAL transfers,
+  verdict edge cases, TC-75 combined duplicate/out-of-order/verdict, and
+  the 30-concurrent in-process load test)
+- Real-server load test: **PASS** — single-worker uvicorn on port 8123,
+  30 concurrent transfers to one account: 16 APPROVE / 14 DECLINE, final
+  balance 0 (no overdraft), total 0.06 s, max per-request 0.05 s.
+  Run it with: start the server, then
+  `.venv/bin/python tests/test_load_real.py`
+
+## Deployment
+
+Not deployed yet. See `DEPLOY.md` — Route A is the Ubuntu VPS
+(80.225.247.237, domain `ruetbytecitybank.duckdns.org`, nginx + Let's
+Encrypt), Route B is a free Render web service from this repo. Note the
+DuckDNS domain currently points to 103.126.36.23, not the VPS.
 
 ## Design
 

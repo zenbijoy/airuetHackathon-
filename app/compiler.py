@@ -384,6 +384,17 @@ def parse_leaf(s, tokens):
                 if item:
                     vals.append(parse_value(item, fact))
         return {"fact": fact, "op": op, "value": vals}
+    # Bare enum phrases (Rule Language 1.7): "sent by RTGS" means
+    # event.rail == "RTGS"; "aged 60 or more" means age_band == "60+".
+    # These have no "is"/operator word, so handle them before the
+    # comparison branches (which would read "60 or more" as gte 60).
+    _fact0 = identify_fact(low)
+    if _fact0 == "event.customer.age_band" and ("60 or more" in low or "60+" in low):
+        return {"fact": _fact0, "op": "eq", "value": "60+"}
+    if "sent by" in low:
+        for _k, _v in RAILS.items():
+            if _k in low:
+                return {"fact": "event.rail", "op": "eq", "value": _v}
     # comparisons with numbers / values
     # "X minutes ago or less/more" -> mins_since lte/gte X
     m = re.search(r"(-?\d+)\s+minutes ago or less", low)
@@ -412,28 +423,46 @@ def parse_leaf(s, tokens):
     if m:
         fact = identify_fact(low)
         return {"fact": fact, "op": "eq", "value": _resolve_value(m.group(1), s, m, tokens, fact)}
+    # End-anchored comparison wins: a count leaf can carry two numbers, a
+    # filter ("at least 10000 Taka") and the threshold ("is 2 or more").
+    # The threshold is the comparison the leaf ends with.
+    m = re.search(r"is\s+(?:at least\s+(-?\d+)|(-?\d+)(?:\s+(?:taka|minutes|days|times))?\s+or\s+(more|less)|no more than\s+(-?\d+))\s*\.?\s*$", low)
+    if m:
+        fact = identify_fact(low)
+        if m.group(1) is not None:
+            return {"fact": fact, "op": "gte", "value": int(m.group(1))}
+        if m.group(2) is not None:
+            return {"fact": fact, "op": "gte" if m.group(3) == "more" else "lte", "value": int(m.group(2))}
+        if m.group(4) is not None:
+            return {"fact": fact, "op": "lte", "value": int(m.group(4))}
     # gte: "at least X" or "X or more"
-    m = re.search(r"at least\s+(-?\d+)", low)
+    # Use the LAST match: a count leaf can carry two numbers, e.g. a filter
+    # ("at least 10000 Taka") and the threshold ("is 2 or more"); the
+    # threshold is the last comparison in the leaf (f.dev_big_60m).
+    def _last(pat):
+        ms = list(re.finditer(pat, low))
+        return ms[-1] if ms else None
+    m = _last(r"at least\s+(-?\d+)")
     if m:
         fact = identify_fact(low)
         return {"fact": fact, "op": "gte", "value": int(m.group(1))}
-    m = re.search(r"(-?\d+)(?:\s+(?:taka|minutes|days|times))?\s+or more", low)
+    m = _last(r"(-?\d+)(?:\s+(?:taka|minutes|days|times))?\s+or more")
     if m:
         fact = identify_fact(low)
         return {"fact": fact, "op": "gte", "value": int(m.group(1))}
-    m = re.search(r"no more than\s+(-?\d+)", low)
+    m = _last(r"no more than\s+(-?\d+)")
     if m:
         fact = identify_fact(low)
         return {"fact": fact, "op": "lte", "value": int(m.group(1))}
-    m = re.search(r"(-?\d+)(?:\s+(?:taka|minutes|days|times))?\s+or less", low)
+    m = _last(r"(-?\d+)(?:\s+(?:taka|minutes|days|times))?\s+or less")
     if m:
         fact = identify_fact(low)
         return {"fact": fact, "op": "lte", "value": int(m.group(1))}
-    m = re.search(r"more than\s+(-?\d+)", low)
+    m = _last(r"more than\s+(-?\d+)")
     if m:
         fact = identify_fact(low)
         return {"fact": fact, "op": "gt", "value": int(m.group(1))}
-    m = re.search(r"less than\s+(-?\d+)", low)
+    m = _last(r"less than\s+(-?\d+)")
     if m:
         fact = identify_fact(low)
         return {"fact": fact, "op": "lt", "value": int(m.group(1))}
@@ -459,6 +488,12 @@ def parse_leaf(s, tokens):
     for w, t in EVENT_TYPE_WORDS.items():
         if low.strip() in (f"it's a {w}", f"it is a {w}", f"a {w}", f"it's {w}"):
             return {"fact": "event.type", "op": "eq", "value": t}
+    # bare enum phrase with no operator, e.g. "elderly customers"
+    _fact1 = identify_fact(low)
+    if _fact1 in ("event.customer.segment", "event.customer.age_band", "event.entry_mode", "event.type"):
+        _val = parse_value(s, _fact1)
+        if isinstance(_val, str):
+            return {"fact": _fact1, "op": "eq", "value": _val}
     raise CompileError(f"cannot parse leaf: {s!r}")
 
 def _resolve(tok, tokens):
@@ -532,7 +567,19 @@ def parse_condition(s, tokens):
     if "is missing or null" not in low:
         parts = _split_top(s, r"\s+or\s+(?!more\b|less\b)")
         if len(parts) > 1:
-            return {"any": [parse_condition(p, tokens) for p in parts]}
+            try:
+                return {"any": [parse_condition(p, tokens) for p in parts]}
+            except CompileError:
+                # The "or" may join event types inside one feature phrase,
+                # e.g. "the number of transfers or MFS cash-outs from the
+                # same device ..." (f.dev_big_60m) or "... log in or
+                # transfer ..." (f.dev_people_60m). Only fall back to a
+                # whole-string leaf when it identifies a feature; a genuine
+                # logical OR whose parts parse never reaches here, and a
+                # non-feature whole string re-raises the original error.
+                if identify_fact(low).startswith("f."):
+                    return parse_leaf(s, tokens)
+                raise
     return parse_leaf(s, tokens)
 
 def compile_rule(rule):
@@ -577,6 +624,11 @@ def compile_rule(rule):
     cond = re.sub(r"and keep checking the rest\.?", "", cond, flags=re.I)
     cond = re.sub(r"once that matches,?\s+don't check any further rules\.?", "", cond, flags=re.I)
     cond = re.sub(r"once that matches,?\s+", "", cond, flags=re.I)
+    # "as <reason>" without an article leaves a dangling "as" once the
+    # reason phrase is removed: "... is 2 or more, as , and keep ..." ->
+    # "... is 2 or more, as ,". Strip ", as" before a comma or the end.
+    cond = re.sub(r",\s*\bas\b\s*(?=,|$)", "", cond, flags=re.I)
+    cond = re.sub(r",?\s*\bas\s*$", "", cond, flags=re.I)
     cond = cond.strip().strip(",").strip()
     cond = re.sub(r"^then\s+", "", cond, flags=re.I)
     cond = re.sub(r",\s*then\s*$", "", cond, flags=re.I)
